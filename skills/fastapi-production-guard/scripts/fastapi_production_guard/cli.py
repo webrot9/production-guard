@@ -34,6 +34,8 @@ def _scan(args: argparse.Namespace) -> int:
         settings.rules = wanted
     if args.include_tests:
         settings.include_tests = True
+    if args.no_suppressions:
+        settings.honor_suppressions = False
     settings.exclude = [*settings.exclude, *(args.exclude or [])]
     threshold = Confidence(args.fail_on) if args.fail_on else settings.fail_on
 
@@ -52,7 +54,11 @@ def _scan(args: argparse.Namespace) -> int:
         Path(args.output).write_text(text + "\n", encoding="utf-8")
     else:
         print(text)
-    return 1 if result.failing(threshold) else 0
+    if result.failing(threshold):
+        return 1
+    # 3, like an inconclusive probe: nothing failed, but the scan did not
+    # cover what it was pointed at, and a CI step must not read that as green.
+    return 3 if args.require_complete and result.incomplete() else 0
 
 
 def _rules(_args: argparse.Namespace) -> int:
@@ -64,7 +70,9 @@ def _rules(_args: argparse.Namespace) -> int:
 def _probe(args: argparse.Namespace) -> int:
     from fastapi_production_guard.probes.runner import run_probes
 
-    code: int = run_probes(Path(args.config), only=args.only, output_format=args.format)
+    code: int = run_probes(
+        Path(args.config), only=args.only, output_format=args.format, allow_hosts=args.allow_host
+    )
     return code
 
 
@@ -79,7 +87,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    s = sub.add_parser("scan", help="analyse source code (exit 1 when a finding fails the threshold)")
+    s = sub.add_parser(
+        "scan",
+        help="analyse source code (exit 1 when a finding fails the threshold, 2 on a usage error, "
+        "3 with --require-complete when the scan was incomplete)",
+    )
     s.add_argument("path", nargs="?", default=".", help="project root or file (default: .)")
     s.add_argument("--format", choices=["text", "json", "sarif", "github"], default="text")
     s.add_argument("--output", "-o", help="write the report to a file instead of stdout")
@@ -88,12 +100,28 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--exclude", action="append", help="glob of paths to skip, relative to the root (repeatable)")
     s.add_argument("--include-tests", action="store_true", help="also scan test files")
     s.add_argument("--config", help="explicit config file (default: fpg.toml or pyproject.toml)")
+    s.add_argument(
+        "--no-suppressions",
+        action="store_true",
+        help="count findings under `# fpg: ignore` markers too (for CI on code you did not write)",
+    )
+    s.add_argument(
+        "--require-complete",
+        action="store_true",
+        help="exit 3 when nothing failed but files were skipped or no routes were found",
+    )
     s.set_defaults(func=_scan)
 
     p = sub.add_parser("probe", help="send real requests to a running app and check the behaviour")
     p.add_argument("config", help="probe file (TOML); format in skills/fastapi-production-guard/references/probes.md")
     p.add_argument("--only", action="append", help="run only the probe with this name (repeatable)")
     p.add_argument("--format", choices=["text", "json"], default="text")
+    p.add_argument(
+        "--allow-host",
+        action="append",
+        metavar="HOST",
+        help="let probes reach this host (repeatable); without it only this machine is allowed",
+    )
     p.set_defaults(func=_probe)
 
     r = sub.add_parser("rules", help="list the rules")

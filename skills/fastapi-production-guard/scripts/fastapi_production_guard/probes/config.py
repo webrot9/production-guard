@@ -13,6 +13,13 @@
 and webhook secrets never have to be written into it. A variable that is
 not set is an error, not an empty string: an empty bearer token produces a
 401, and a probe that sees only 401s would otherwise report the app safe.
+
+The file decides what is sent, so it is held to the app it names: every
+request goes to `base_url` (a path, or an absolute URL on the same origin),
+and a payload file is read only from the probe file's own directory. A
+probe file from someone else can therefore not send your tokens, or a file
+from your disk, anywhere but the app. Which app is allowed is the runner's
+call, not the file's (see `runner.py`).
 """
 
 from __future__ import annotations
@@ -21,6 +28,7 @@ import json
 import os
 import re
 import tomllib
+import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -49,6 +57,23 @@ def _expand(obj: Any, where: str) -> Any:
     if isinstance(obj, dict):
         return {k: _expand(v, where) for k, v in obj.items()}
     return obj
+
+
+def origin(url: str) -> tuple[str, str, int | None]:
+    """Scheme, host and port, with the scheme's default port filled in."""
+    parts = urllib.parse.urlsplit(url)
+    port = parts.port or {"http": 80, "https": 443}.get(parts.scheme)
+    return parts.scheme, (parts.hostname or "").lower(), port
+
+
+def _check_target(target: str, base_url: str, where: str) -> None:
+    if target.startswith(("http://", "https://")):
+        if origin(target) != origin(base_url):
+            raise ProbeConfigError(
+                f"{where}: {target} is not on base_url ({base_url}); probes only send requests to the app under test"
+            )
+    elif not target.startswith("/"):
+        raise ProbeConfigError(f"{where}: {target!r} must be a path starting with '/', or a URL on base_url")
 
 
 def _request(raw: Any, where: str, *, default_as: str | None = None) -> RequestSpec:
@@ -137,7 +162,11 @@ def load_probe_file(path: Path) -> ProbeFile:
         str(name): {str(k): str(v) for k, v in _expand(headers, f"[auth.{name}]").items()}
         for name, headers in raw.get("auth", {}).items()
     }
-    pf = ProbeFile(base_url=_expand(raw["base_url"], "base_url"), timeout=float(raw.get("timeout", 15)), auth=auth)
+    base_url = str(_expand(raw["base_url"], "base_url")).rstrip("/")
+    if urllib.parse.urlsplit(base_url).scheme not in ("http", "https") or not origin(base_url)[1]:
+        raise ProbeConfigError(f"{path}: `base_url` must be an http:// or https:// URL, got {base_url!r}")
+    pf = ProbeFile(base_url=base_url, timeout=float(raw.get("timeout", 15)), auth=auth)
+    base_dir = path.resolve().parent
     names: set[str] = set()
 
     def unique(name: str, where: str) -> str:
@@ -185,7 +214,12 @@ def load_probe_file(path: Path) -> ProbeFile:
             raise ProbeConfigError(f"{where}: `secret` is required for signing = {w['signing']!r}")
         payload = w["payload"]
         if isinstance(payload, str):
-            file = (path.parent / payload).resolve()
+            file = (base_dir / payload).resolve()
+            # Resolved first, so neither `..` nor a symlink can lead outside.
+            if not file.is_relative_to(base_dir):
+                raise ProbeConfigError(
+                    f"{where}: the payload file must be inside the probe file's directory ({base_dir}), got {payload!r}"
+                )
             if not file.is_file():
                 raise ProbeConfigError(f"{where}: payload file not found: {file}")
             body = file.read_bytes()
@@ -241,4 +275,14 @@ def load_probe_file(path: Path) -> ProbeFile:
         )
     if not (pf.ownership or pf.webhook or pf.race):
         raise ProbeConfigError(f"{path}: no [[ownership]], [[webhook]] or [[race]] probes defined")
+    for o in pf.ownership:
+        for spec in [o.create, o.cleanup, *o.requests]:
+            if spec is not None:
+                _check_target(spec.path, pf.base_url, f"[[ownership]] {o.name!r}")
+    for w in pf.webhook:
+        _check_target(w.url, pf.base_url, f"[[webhook]] {w.name!r}")
+        _check_target(w.effect.path, pf.base_url, f"[[webhook]] {w.name!r}.effect")
+    for r in pf.race:
+        for spec in (r.balance, r.spend):
+            _check_target(spec.path, pf.base_url, f"[[race]] {r.name!r}")
     return pf

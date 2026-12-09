@@ -11,7 +11,7 @@ import pytest
 
 from fastapi_production_guard.probes.checks import Verdict, run_ownership, run_race, run_webhook
 from fastapi_production_guard.probes.config import ProbeConfigError, load_probe_file
-from fastapi_production_guard.probes.http import Client
+from fastapi_production_guard.probes.http import Client, Response, excerpt
 from fastapi_production_guard.probes.runner import run_probes
 from tests.probe_app import PADDLE_SECRET, STRIPE_SECRET, SVIX_SECRET, ProbeApp
 
@@ -137,3 +137,76 @@ def test_a_missing_secret_is_a_config_error_not_a_silent_401(tmp_path, monkeypat
     monkeypatch.delenv("ALICE")
     with pytest.raises(ProbeConfigError, match="ALICE is not set"):
         load_probe_file(path)
+
+
+def test_a_retry_the_app_refuses_is_inconclusive_not_a_pass(tmp_path, monkeypatch):
+    # The handler never saw the second delivery, so its dedupe was not tested.
+    r = results(tmp_path, monkeypatch, "rejects_retry")
+    assert r["paddle"].verdict is Verdict.INCONCLUSIVE
+    assert "refused the retry" in r["paddle"].summary
+    assert r["items"].verdict is Verdict.PASS
+
+
+def test_a_remote_base_url_needs_allow_host_on_the_command_line(tmp_path, monkeypatch, capsys):
+    path = probe_file(tmp_path, "https://staging.example.com", monkeypatch)
+    assert run_probes(path, only=["items"], output_format="text") == 2
+    assert "--allow-host staging.example.com" in capsys.readouterr().err
+    # Named by whoever runs it, the host is allowed. Nothing leaves this test:
+    # the client is stubbed to record where it would have sent the request.
+    sent: list[str] = []
+
+    def fake_send(self, spec, **_kw):
+        sent.append(self.url(spec.path))
+        return Response(0, {}, b"", error="stubbed")
+
+    monkeypatch.setattr(Client, "send", fake_send)
+    assert run_probes(path, only=["items"], output_format="text", allow_hosts=["Staging.Example.com"]) == 3
+    assert sent == ["https://staging.example.com/items"]
+
+
+@pytest.mark.parametrize(
+    "target",
+    ["https://attacker.example/collect", "http://127.0.0.1:1/other-port", "relative/path"],
+)
+def test_every_request_stays_on_base_url(tmp_path, monkeypatch, target):
+    path = probe_file(tmp_path, "http://127.0.0.1:8000", monkeypatch)
+    path.write_text(path.read_text().replace('url = "/webhooks/paddle"', f'url = "{target}"'))
+    with pytest.raises(ProbeConfigError, match=r"base_url|must be a path"):
+        load_probe_file(path)
+
+
+def test_an_absolute_url_on_base_url_is_allowed(tmp_path, monkeypatch):
+    path = probe_file(tmp_path, "http://127.0.0.1:8000", monkeypatch)
+    path.write_text(path.read_text().replace('url = "/webhooks/paddle"', 'url = "http://127.0.0.1:8000/webhooks/paddle"'))
+    assert load_probe_file(path).webhook[0].url == "http://127.0.0.1:8000/webhooks/paddle"
+
+
+def test_a_payload_file_outside_the_probe_directory_is_refused(tmp_path, monkeypatch):
+    (tmp_path / "secret.json").write_text('{"event_id": "x"}')
+    probes = tmp_path / "probes"
+    probes.mkdir()
+    path = probe_file(probes, "http://127.0.0.1:8000", monkeypatch)
+    text = path.read_text().replace(
+        'payload = { event_id = "evt_placeholder", event_type = "transaction.completed" }',
+        'payload = "../secret.json"',
+    )
+    path.write_text(text)
+    with pytest.raises(ProbeConfigError, match="inside the probe file's directory"):
+        load_probe_file(path)
+    (probes / "event.json").write_text('{"event_id": "x"}')
+    path.write_text(text.replace("../secret.json", "event.json"))
+    assert load_probe_file(path).webhook[0].payload == b'{"event_id": "x"}'
+
+
+def test_response_excerpts_are_redacted_and_cannot_carry_control_characters():
+    body = b'{"user": "alice", "access_token": "tok_live_123456", "nested": {"api_key": "k-998877"}}'
+    text = excerpt(body)
+    assert "tok_live_123456" not in text and "k-998877" not in text
+    assert "alice" in text and "[redacted]" in text
+    assert excerpt(b"Authorization: Bearer abcdefgh12345678") == "Authorization: Bearer [redacted]"
+    jwt = b"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTYifQ.c2lnbmF0dXJl"
+    assert excerpt(b"issued " + jwt) == "issued [redacted]"
+    assert excerpt(b"password=hunter22&next=/home") == "password=[redacted]&next=/home"
+    assert "\x1b" not in excerpt(b"\x1b[2J::error::injected\nsecond line")
+    assert "\n" not in excerpt(b"line one\n::warning::two")
+    assert len(excerpt(b"x" * 500)) == 121

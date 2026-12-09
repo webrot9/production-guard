@@ -201,10 +201,20 @@ def run_webhook(client: Client, probe: WebhookProbe) -> ProbeResult:
         time.sleep(probe.settle)
         v2, _ = client.read_value(probe.effect)
         evidence.append(f"effect after delivery 2: {v2!r}")
-        if not second.ok and second.status not in (409,):
-            notes.append(f"the replay was answered {second.status}; providers retry on anything but 2xx, so this event would be redelivered until they give up")
         if v2 != v1:
             return ProbeResult("webhook", probe.name, Verdict.FAIL, f"the replayed event was applied again: {v0!r} → {v1!r} → {v2!r}.", evidence, notes)
+        if not second.ok and second.status != 409:
+            # Refused before the handler ran (a replay window, a nonce cache,
+            # a signature check), so the dedupe was never reached. A provider
+            # keeps retrying a non-2xx answer, and a later retry that does get
+            # through is exactly the case this probe exists to test.
+            return ProbeResult(
+                "webhook", probe.name, Verdict.INCONCLUSIVE,
+                f"the app refused the retry ({second.describe()}) instead of accepting it as a duplicate, so the "
+                "dedupe was never exercised. Providers redeliver until they get a 2xx: answer a recognised "
+                "duplicate with 200 (or 409), then run the probe again.",
+                evidence, notes,
+            )
 
         if probe.concurrent:
             d0, d1 = _number(v0), _number(v1)
@@ -220,6 +230,13 @@ def run_webhook(client: Client, probe: WebhookProbe) -> ProbeResult:
                     c0 = _number(client.read_value(probe.effect)[0])
                     pair = concurrently(2, lambda _i: _deliver(client, probe, body2, delivery2))
                     evidence.append("two simultaneous copies of a new event → " + ", ".join(r.describe() for r in pair))
+                    if not any(r.ok for r in pair):
+                        return ProbeResult(
+                            "webhook", probe.name, Verdict.INCONCLUSIVE,
+                            "the app accepted neither of two simultaneous copies of a new event, so the concurrent "
+                            "check tested nothing; the retry check before it passed.",
+                            evidence, notes,
+                        )
                     time.sleep(probe.settle)
                     c1 = _number(client.read_value(probe.effect)[0])
                     evidence.append(f"effect: {_fmt(c0)} → {_fmt(c1)} (one application is {step:+g})")

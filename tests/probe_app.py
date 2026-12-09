@@ -2,7 +2,9 @@
 
 `mode="vulnerable"` reproduces the bugs: no ownership filter, no webhook
 dedupe, a read-sleep-write balance. `mode="racy"` dedupes webhooks with a
-check-then-insert. `mode="safe"` does each thing correctly. The signature
+check-then-insert. `mode="rejects_retry"` refuses a redelivered event with
+a 401 instead of answering it as a duplicate. `mode="safe"` does each thing
+correctly. The signature
 checks are the same algorithms the providers' own SDKs use, so a probe that
 gets past them is signing the way the real provider does.
 """
@@ -157,9 +159,11 @@ def make_handler(state: State) -> type[BaseHTTPRequestHandler]:
                 event_id = json.loads(body)["id"]
             else:
                 return self._send(404)
-            if state.mode == "safe":
+            if state.mode in ("safe", "rejects_retry"):
                 with state.lock:  # an atomic claim: INSERT ... ON CONFLICT DO NOTHING
                     if event_id in state.seen:
+                        if state.mode == "rejects_retry":
+                            return self._send(401)
                         return self._send(200, {"duplicate": True})
                     state.seen.add(event_id)
             elif state.mode == "racy":

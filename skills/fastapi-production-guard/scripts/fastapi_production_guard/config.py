@@ -43,6 +43,9 @@ class Settings:
     owner_columns: frozenset[str] = frozenset()
     balance_fields: frozenset[str] = frozenset()
     max_depth: int = 3
+    # Command line only (`--no-suppressions`): a repository's own config file
+    # must not be able to decide whether its markers are honoured.
+    honor_suppressions: bool = True
     source: str | None = None
 
     def vocabulary(self) -> Vocabulary:
