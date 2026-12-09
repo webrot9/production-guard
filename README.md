@@ -47,12 +47,14 @@ As a Claude Code plugin:
 /plugin install fastapi-production-guard@fastapi-production-guard
 ```
 
-As a command-line tool, straight from this repository (the PyPI package
-is not published yet):
+As a command-line tool, from PyPI:
 
 ```bash
-uvx --from git+https://github.com/webrot9/production-guard fastapi-production-guard scan .
+uvx fastapi-production-guard scan .
 ```
+
+`pipx install fastapi-production-guard` or `pip install
+fastapi-production-guard` work too, and install the same `fpg` shortcut.
 
 Or with nothing installed but Python 3.11+, from a clone:
 
@@ -142,9 +144,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      # 0.1.0. Pin third-party actions to a full commit SHA, not a branch:
+      # v0.1.0. Pin third-party actions to a full commit SHA, not a tag:
       # a SHA cannot be moved under you.
-      - uses: webrot9/production-guard@73f6f905b4cbde08c0ea0a88c73034168882a3f8
+      - uses: webrot9/production-guard@50ac1d6a43e1cae5e7b93370e9e2005cc7dd7efc
         with:
           path: .
 ```
