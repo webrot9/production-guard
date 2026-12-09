@@ -38,6 +38,7 @@ _SECRET_TEXT = [
     re.compile(r"(?P<keep>)\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*"),  # a JWT
     re.compile(
         r"(?P<keep>[\"']?[A-Za-z_-]*(?:token|secret|passw|api[-_]?key|session)[A-Za-z_-]*[\"']?\s*[=:]\s*)"
+        r"(?![\"']?\[redacted\])"  # already hidden by the JSON pass
         r"[\"']?[^\s\"'&,;}]{4,}",
         re.IGNORECASE,
     ),
@@ -47,11 +48,12 @@ REDACTED = "[redacted]"
 
 
 def _redact(doc: Any) -> Any:
+    # A sensitive key hides its whole value, whatever its shape: `tokens`
+    # may hold a list of them and `credentials` an object of them, and
+    # recursing into those would only redact what *their* keys happen to
+    # be called.
     if isinstance(doc, dict):
-        return {
-            k: REDACTED if _SECRET_KEY.search(str(k)) and not isinstance(v, (dict, list)) else _redact(v)
-            for k, v in doc.items()
-        }
+        return {k: REDACTED if _SECRET_KEY.search(str(k)) else _redact(v) for k, v in doc.items()}
     if isinstance(doc, list):
         return [_redact(x) for x in doc]
     return doc

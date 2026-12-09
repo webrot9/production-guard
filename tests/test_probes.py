@@ -203,6 +203,15 @@ def test_response_excerpts_are_redacted_and_cannot_carry_control_characters():
     text = excerpt(body)
     assert "tok_live_123456" not in text and "k-998877" not in text
     assert "alice" in text and "[redacted]" in text
+    nested = excerpt(
+        b'{"tokens": ["tok_abc123456"], "credentials": {"user": "a", "pw": "hunter22x"},'
+        b' "session": {"id": "s-998877"}, "items": [{"api_key": "k-112233"}]}'
+    )
+    for leaked in (b"tok_abc123456", b"hunter22x", b"s-998877", b"k-112233"):
+        assert leaked.decode() not in nested, nested
+    assert nested == (
+        '{"tokens":"[redacted]","credentials":"[redacted]","session":"[redacted]","items":[{"api_key":"[redacted]"}]}'
+    )
     assert excerpt(b"Authorization: Bearer abcdefgh12345678") == "Authorization: Bearer [redacted]"
     jwt = b"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTYifQ.c2lnbmF0dXJl"
     assert excerpt(b"issued " + jwt) == "issued [redacted]"

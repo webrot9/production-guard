@@ -11,9 +11,11 @@ passed before.
   a `payload` file must be inside the probe file's directory. A probe file
   from someone else can no longer send your tokens, or a file from your
   disk, to a host you did not choose.
-- `probe`: response bodies quoted as evidence are redacted (credential-like
-  JSON keys and values, bearer tokens, JWTs) and stripped of control
-  characters.
+- `probe`: response bodies quoted as evidence are redacted and stripped of
+  control characters. A credential-like JSON key (`token`, `secret`,
+  `password`, `session`, `credentials`, …) hides its whole value, list or
+  object included; bearer tokens, JWTs and `key=value` secrets in plain
+  text are redacted too.
 - `probe`: a webhook retry the app refuses (anything but 2xx or 409) is now
   `INCONCLUSIVE` instead of a pass — the dedupe was never reached. Two
   simultaneous copies that are both refused are `INCONCLUSIVE` too.
