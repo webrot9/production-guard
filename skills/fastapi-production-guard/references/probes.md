@@ -15,6 +15,21 @@ python3 scripts/fpg.py probe probes.toml --only spend --format json
 **Probes write.** They create rows, deliver webhooks and spend credits. Point
 them at a local or staging app with test users — never production.
 
+**What the file can reach.** `base_url` must be on this machine (`localhost`,
+`127.0.0.1`, `::1`, `0.0.0.0`, `host.docker.internal`). For a staging host,
+whoever runs the command names it — the file cannot:
+
+```bash
+python3 scripts/fpg.py probe probes.toml --allow-host staging.example.com
+```
+
+Every `path` and `url` in the file is a path on `base_url`, or an absolute
+URL on the same scheme, host and port; anything else is a configuration
+error. A `payload` file must sit in the probe file's directory or below it.
+Response bodies quoted as evidence have control characters removed and
+values that look like credentials (`token`, `secret`, `password`,
+`Authorization`, JWTs, …) replaced with `[redacted]`.
+
 ## The file
 
 ```toml
@@ -52,7 +67,7 @@ name = "paddle-purchase"
 url = "/api/webhooks/paddle"
 signing = "paddle"                             # stripe | paddle | svix | standard-webhooks | github | hmac-sha256 | none
 secret = "${PADDLE_WEBHOOK_SECRET}"
-payload = "probes/paddle-transaction-completed.json"   # a file next to this one, or an inline table
+payload = "probes/paddle-transaction-completed.json"   # a file in this file's directory, or an inline table
 fresh_id = "/event_id"                         # pointer(s) given a new unique id each run
 effect = { method = "GET", path = "/api/credits", as = "alice", value = "/balance" }
 settle_seconds = 0                             # wait before reading `effect` (queued work: 2–5)

@@ -109,3 +109,53 @@ def test_the_skill_launcher_runs_with_no_install(args):
     proc = subprocess.run([sys.executable, "-I", str(LAUNCHER), *args], capture_output=True, text=True, check=False)
     assert proc.returncode == 0, proc.stderr
     assert "fastapi-production-guard" in proc.stdout or "FPG001" in proc.stdout
+
+
+def test_no_suppressions_counts_reasoned_markers_and_quotes_the_reason(tmp_path, capsys):
+    marker = "  # fpg: ignore[FPG001] docs are shared across the workspace"
+    assert main(["scan", str(write_app(tmp_path, marker)), "--format", "json", "--no-suppressions"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["findings"][0]["suppression_reason"] == "docs are shared across the workspace"
+    assert report["suppressed"] == []
+
+
+def test_suppressed_findings_are_listed_not_just_counted(tmp_path, capsys):
+    marker = "  # fpg: ignore[FPG001] docs are shared across the workspace"
+    main(["scan", str(write_app(tmp_path, marker))])
+    assert "app.py:19:18  FPG001 GET /docs/{doc_id}" in capsys.readouterr().out
+    main(["scan", str(write_app(tmp_path, marker)), "--format", "github"])
+    assert "::notice file=app.py,line=19,title=FPG001 suppressed::" in capsys.readouterr().out
+
+
+def test_an_incomplete_scan_exits_3_only_when_asked(tmp_path, capsys):
+    (tmp_path / "broken.py").write_text("def (:\n")
+    (tmp_path / "ok.py").write_text("x = 1\n")
+    assert main(["scan", str(tmp_path)]) == 0
+    out = capsys.readouterr().out
+    assert "not evidence the code is safe" in out
+    assert main(["scan", str(tmp_path), "--require-complete"]) == 3
+    capsys.readouterr()
+    main(["scan", str(tmp_path), "--format", "json"])
+    summary = json.loads(capsys.readouterr().out)["summary"]
+    assert summary["complete"] is False
+    assert any("not valid Python" in r for r in summary["incomplete"])
+    # A failing finding still wins: 1, not 3.
+    assert main(["scan", str(write_app(tmp_path)), "--require-complete"]) == 1
+
+
+def test_github_output_cannot_be_steered_by_names_in_the_repository(tmp_path, capsys):
+    # A file name is chosen by whoever wrote the pull request.
+    name = "x,title=pwned::y.py"
+    (tmp_path / name).write_text(VULNERABLE_ROUTE.replace("{marker}", ""))
+    (tmp_path / "bad\n::error::fake.py").write_text("def (:\n")
+    main(["scan", str(tmp_path), "--format", "github"])
+    lines = capsys.readouterr().out.splitlines()
+    commands = [line for line in lines if line.startswith("::")]
+    assert any(line.startswith("::error file=x%2Ctitle=pwned%3A%3Ay.py,line=19") for line in commands)
+    assert not any(line.startswith("::error::fake") for line in commands)
+    start = next(i for i, line in enumerate(lines) if line.startswith("::stop-commands::"))
+    token = lines[start].split("::")[2]
+    assert len(token) == 32 and lines[-1] == f"::{token}::"
+    # Everything a person reads sits between the markers, where the runner
+    # parses no commands.
+    assert all(not line.startswith("::") for line in lines[start + 1 : -1])

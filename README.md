@@ -88,9 +88,17 @@ app/routers/documents.py:41:18  FPG001 [high] GET /documents/{document_id} (read
 | `--rule FPG001` | run one rule (repeatable) |
 | `--exclude 'scripts/*'` | skip paths (repeatable) |
 | `--include-tests` | also scan test files (skipped by default) |
+| `--no-suppressions` | count findings under `# fpg: ignore` markers too — for CI on code you did not write |
+| `--require-complete` | exit `3` when nothing failed but the scan was incomplete |
 
 Exit codes: `0` nothing at or above the threshold, `1` findings, `2` usage
-or configuration error.
+or configuration error, `3` (with `--require-complete`) nothing failed but
+files were skipped as invalid Python or no FastAPI route was found.
+
+**Exit `0` is not proof.** It means nothing *these three rules* recognise,
+in the files that parsed. The report says when files were skipped or no
+route was found (`summary.complete` in JSON); read that before calling a
+tree clean.
 
 **Confidence.** *High* means every fact the finding rests on was read from
 your code. *Medium* means one could not be — a model reached through
@@ -113,6 +121,12 @@ return await db.get(Plan, plan_id)  # fpg: ignore[FPG001] price plans are public
 
 A marker without a reason does not suppress anything; the finding is
 reported with a note. An unexplained `ignore` is how a real bug gets buried.
+
+The scanner cannot tell who wrote a marker or whether anyone agreed to it,
+so every suppressed finding is listed in the report with its reason (and
+as a notice annotation in `--format github`). Review new markers in a diff
+like any other code; on code you do not control, run with
+`--no-suppressions`.
 
 ### Configuration
 
@@ -152,7 +166,9 @@ jobs:
 ```
 
 The action prints annotations on the pull request and fails on high
-findings. For GitHub code scanning, run with `--format sarif -o fpg.sarif`
+findings. Its human-readable report is printed between `stop-commands`
+markers, so a file name in the pull request cannot pose as a workflow
+command. For GitHub code scanning, run with `--format sarif -o fpg.sarif`
 and upload the file with `github/codeql-action/upload-sarif`.
 
 ## Probe
@@ -193,6 +209,15 @@ $ fastapi-production-guard probe probes.toml
 
 Exit codes: `0` all passed, `1` a probe failed, `2` the file is wrong, `3` a
 probe could not run a fair test (an inconclusive result is never a pass).
+
+**What a probe file can reach.** Every request goes to `base_url`, and a
+payload file is read only from the probe file's own directory. `base_url`
+must be this machine (`localhost`, `127.0.0.1`, `::1`,
+`host.docker.internal`) unless you name the host on the command line —
+`--allow-host staging.example.com` — so a probe file from someone else
+cannot send your tokens anywhere you did not choose. Response bodies quoted
+as evidence have control characters stripped and credential-looking values
+redacted.
 Webhook signing is built in for Stripe, Paddle, Svix (Clerk, Resend),
 Standard Webhooks (Polar), GitHub and plain HMAC-SHA256. The full format is
 in [references/probes.md](skills/fastapi-production-guard/references/probes.md).

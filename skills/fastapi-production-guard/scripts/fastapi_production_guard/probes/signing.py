@@ -1,8 +1,9 @@
 """Signing a webhook delivery the way each provider does, so the app accepts it.
 
-A replay probe is only meaningful if the app *accepts* both deliveries: a
-handler that rejects the second one for a bad signature has proved nothing
-about idempotency. So each scheme here is the provider's own algorithm,
+A replay probe is only meaningful if the app *accepts* both deliveries —
+a 2xx, or a 409 for a duplicate it recognised. A handler that rejects the
+second one (a bad signature, a replay window) has proved nothing about
+idempotency, so the probe reports that as inconclusive, never as a pass. So each scheme here is the provider's own algorithm,
 checked in the tests against the verifier code the providers document.
 A retry re-signs with a fresh timestamp and keeps the event id — which is
 exactly what a real retry looks like.

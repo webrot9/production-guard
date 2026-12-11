@@ -1,13 +1,21 @@
 """A small HTTP client on `urllib`, and the request descriptions probes are written in.
 
 Probes send real requests to a running app, so this is the only part of the
-tool that touches the network, and only ever the `base_url` you configure.
+tool that touches the network, and only ever the `base_url` you configure:
+the probe file is checked for that when it is loaded, and `Client.url`
+refuses anything else as a second line.
+
+What the app answers is quoted back as evidence. It is the app's output,
+so `excerpt` treats it as data: control characters (a terminal escape, a
+line that would read as a CI command) are removed, values that look like
+credentials are redacted, and only the first 120 characters are kept.
 """
 
 from __future__ import annotations
 
 import contextlib
 import json
+import re
 import threading
 import urllib.error
 import urllib.parse
@@ -16,7 +24,50 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-_LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0", "host.docker.internal"})
+LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0", "host.docker.internal"})
+
+# A JSON key whose value is a credential, wherever it sits in a response.
+_SECRET_KEY = re.compile(
+    r"token|secret|passw|api[-_]?key|authori[sz]ation|cookie|session|credential|private[-_]?key|signature",
+    re.IGNORECASE,
+)
+# In free text, each pattern keeps its `keep` group (the scheme or the key
+# name, so the reader still sees what was there) and redacts the rest.
+_SECRET_TEXT = [
+    re.compile(r"(?P<keep>\b(?:Bearer|Basic|Token)\s+)[A-Za-z0-9._~+/=-]{8,}", re.IGNORECASE),
+    re.compile(r"(?P<keep>)\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*"),  # a JWT
+    re.compile(
+        r"(?P<keep>[\"']?[A-Za-z_-]*(?:token|secret|passw|api[-_]?key|session)[A-Za-z_-]*[\"']?\s*[=:]\s*)"
+        r"(?![\"']?\[redacted\])"  # already hidden by the JSON pass
+        r"[\"']?[^\s\"'&,;}]{4,}",
+        re.IGNORECASE,
+    ),
+]
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
+REDACTED = "[redacted]"
+
+
+def _redact(doc: Any) -> Any:
+    # A sensitive key hides its whole value, whatever its shape: `tokens`
+    # may hold a list of them and `credentials` an object of them, and
+    # recursing into those would only redact what *their* keys happen to
+    # be called.
+    if isinstance(doc, dict):
+        return {k: REDACTED if _SECRET_KEY.search(str(k)) else _redact(v) for k, v in doc.items()}
+    if isinstance(doc, list):
+        return [_redact(x) for x in doc]
+    return doc
+
+
+def excerpt(body: bytes, limit: int = 120) -> str:
+    """The start of a response body, safe to print and to hand to an agent."""
+    text = body.decode("utf-8", "replace")
+    with contextlib.suppress(json.JSONDecodeError, RecursionError):
+        text = json.dumps(_redact(json.loads(text)), ensure_ascii=False, separators=(",", ":"))
+    for pattern in _SECRET_TEXT:
+        text = pattern.sub(lambda m: m.group("keep") + REDACTED, text)
+    text = _CONTROL.sub(" ", text).strip()
+    return text[:limit] + ("…" if len(text) > limit else "")
 
 
 @dataclass
@@ -39,8 +90,8 @@ class Response:
     def describe(self) -> str:
         if self.error:
             return f"no response ({self.error})"
-        text = self.body.decode("utf-8", "replace").strip().replace("\n", " ")
-        return f"{self.status}" + (f" {text[:120]}" if text else "")
+        text = excerpt(self.body)
+        return f"{self.status}" + (f" {text}" if text else "")
 
 
 @dataclass
@@ -113,14 +164,19 @@ class Client:
         self.auth = auth
         host = urllib.parse.urlsplit(self.base_url).hostname or ""
         handlers: list[urllib.request.BaseHandler] = [_NoRedirect()]
-        if host in _LOOPBACK:
+        if host in LOOPBACK:
             # A corporate proxy in the environment must not swallow requests to
             # an app on this machine.
             handlers.append(urllib.request.ProxyHandler({}))
         self._opener = urllib.request.build_opener(*handlers)
 
     def url(self, path: str) -> str:
-        return path if path.startswith(("http://", "https://")) else self.base_url + path
+        if not path.startswith(("http://", "https://")):
+            return self.base_url + path
+        base, target = urllib.parse.urlsplit(self.base_url), urllib.parse.urlsplit(path)
+        if (target.scheme, target.hostname, target.port) != (base.scheme, base.hostname, base.port):
+            raise ProbeError(f"{path} is not on base_url ({self.base_url}); probes only talk to the app under test")
+        return path
 
     def send(self, spec: RequestSpec, *, extra_headers: dict[str, str] | None = None) -> Response:
         headers = {"Accept": "application/json", "User-Agent": "fastapi-production-guard-probe"}
